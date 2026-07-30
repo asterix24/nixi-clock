@@ -11,8 +11,9 @@ use embassy_executor::Spawner;
 use embassy_net::StackResources;
 use embassy_net::tcp::TcpSocket;
 use embassy_rp::clocks::RoscRng;
+use embassy_rp::clocks::clk_sys_freq;
 use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::{DMA_CH0, PIO0, SPI0, USB};
+use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, PIO0, SPI1, USB};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::spi::{Blocking, Phase, Polarity, Spi};
 use embassy_rp::{bind_interrupts, dma, usb};
@@ -27,7 +28,11 @@ use defmt::*;
 // defmt Logging
 use {defmt_rtt as _, panic_probe as _};
 
-use nixi_clock::parser::{Command, reply};
+use nixi_clock::{
+    led_colors::Color,
+    leds::LedManager,
+    parser::{Command, reply},
+};
 
 type NetStack = embassy_net::Stack<'static>;
 type NetControl = cyw43::Control<'static>;
@@ -38,21 +43,25 @@ const HELLO_MSG: &str = concat!(
     " here! ==\n"
 );
 
+const N_LEDS_BACKLIGHT: usize = 24;
+
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
-    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
 
 const WIFI_NETWORK: &str = env!("SSID");
 const WIFI_PASSWORD: &str = env!("PASSWORD");
+const WIFI_NETWORK_FOLDBACK: &str = env!("SSID_FOLDBACK");
+const WIFI_PASSWORD_FOLDBACK: &str = env!("PASSWORD_FOLDBACK");
 
 static PROTO_PARSE: Channel<CriticalSectionRawMutex, String<128>, 2> = Channel::new();
 static PROTO_RET: Channel<CriticalSectionRawMutex, String<64>, 2> = Channel::new();
 static SIPO_OUT: Channel<CriticalSectionRawMutex, u8, 2> = Channel::new();
 
 #[embassy_executor::task]
-async fn sipo_task(mut sipo: Spi<'static, SPI0, Blocking>, mut latch: Output<'static>) {
+async fn sipo_task(mut sipo: Spi<'static, SPI1, Blocking>, mut latch: Output<'static>) {
     loop {
         let data = SIPO_OUT.receive().await;
         if let Ok(_) = sipo.blocking_write(&mut [data]) {
@@ -91,7 +100,7 @@ async fn clock_task() -> ! {
     let mut data: u8 = 0;
     let sipo_out = SIPO_OUT.dyn_sender();
     loop {
-        embassy_time::Timer::after_millis(100).await;
+        embassy_time::Timer::after_millis(1000).await;
         sipo_out.send(data).await;
         if data == 0 {
             data = 1;
@@ -104,11 +113,19 @@ async fn clock_task() -> ! {
 async fn connection_task(stack: &'static NetStack, mut control: NetControl) -> ! {
     loop {
         if !stack.is_link_up() {
-            while let Err(err) = control
-                .join(WIFI_NETWORK, JoinOptions::new(WIFI_PASSWORD.as_bytes()))
-                .await
-            {
+            let mut ssid = WIFI_NETWORK;
+            let mut pass = WIFI_PASSWORD;
+            let mut flag = true;
+            while let Err(err) = control.join(ssid, JoinOptions::new(pass.as_bytes())).await {
                 info!("join failed: {:?}", err);
+                if flag {
+                    ssid = WIFI_NETWORK_FOLDBACK;
+                    pass = WIFI_PASSWORD_FOLDBACK;
+                } else {
+                    ssid = WIFI_NETWORK;
+                    pass = WIFI_PASSWORD;
+                }
+                flag = !flag;
             }
             info!("waiting for link...");
             stack.wait_link_up().await;
@@ -205,14 +222,36 @@ async fn main(spawner: Spawner) {
     //sipoMosi               = machine.GPIO19
     //pisoMiso               = machine.GPIO16
     //pisoLoad               = machine.GPIO14
-    let sipo_load = Output::new(p.PIN_17, Level::Low);
-    let mut sipo_en = Output::new(p.PIN_15, Level::High);
+    let sipo_load = Output::new(p.PIN_8, Level::Low);
+    let mut sipo_en = Output::new(p.PIN_9, Level::High);
+    let mut sipo_clr = Output::new(p.PIN_7, Level::Low);
     let mut sipo_config = embassy_rp::spi::Config::default();
     sipo_config.frequency = 1_000_000;
     sipo_config.phase = Phase::CaptureOnFirstTransition;
     sipo_config.polarity = Polarity::IdleLow;
-    let sipo = Spi::new_blocking_txonly(p.SPI0, p.PIN_18, p.PIN_19, sipo_config);
+    let sipo = Spi::new_blocking_txonly(p.SPI1, p.PIN_10, p.PIN_11, sipo_config);
+    sipo_clr.set_level(Level::High);
     sipo_en.set_level(Level::Low);
+
+    let mut leds_backlight = {
+        static mut BUF: [u16; LedManager::min_buffer_size(N_LEDS_BACKLIGHT + 1)] =
+            [0u16; LedManager::min_buffer_size(N_LEDS_BACKLIGHT + 1)];
+
+        // SAFETY: the buffer is scoped to this block and statically allocated above
+        let buf = unsafe { core::ptr::addr_of_mut!(BUF).as_mut().unwrap() };
+        LedManager::new(
+            p.PWM_SLICE2,
+            p.PIN_4,
+            p.DMA_CH1,
+            Irqs,
+            N_LEDS_BACKLIGHT,
+            buf,
+        )
+        .await
+    };
+
+    let mut hv_enable = Output::new(p.PIN_6, Level::Low);
+    hv_enable.set_low();
 
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
     let state = STATE.init(cyw43::State::new());
@@ -243,25 +282,40 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(connection_task(stack, control)));
     spawner.spawn(unwrap!(shell_task(stack)));
     spawner.spawn(unwrap!(sipo_task(sipo, sipo_load)));
-    spawner.spawn(unwrap!(clock_task()));
+    //spawner.spawn(unwrap!(clock_task()));
+
+    info!("clk {}", clk_sys_freq());
 
     let in_chan = PROTO_PARSE.dyn_receiver();
     let out_chan = PROTO_RET.dyn_sender();
     let sipo_out = SIPO_OUT.dyn_sender();
 
     loop {
-        let return_msg = match Command::try_from(in_chan.receive().await) {
-            Ok(cmd) => match cmd {
-                Command::Version => reply(env!("CARGO_PKG_VERSION"), true),
-                Command::Out { mask } => {
-                    sipo_out.send(mask).await;
-                    reply("", true)
-                }
-                _ => reply("Invalid Command", true),
-            },
-            Err(_) => reply("Uknow Connand: {}", true),
-        };
-        out_chan.send(return_msg).await;
+        for i in 0..N_LEDS_BACKLIGHT {
+            leds_backlight.set_led(i, Color::RED);
+        }
+        leds_backlight.refresh().await;
         led.toggle();
     }
+
+    //loop {
+    //    let return_msg = match Command::try_from(in_chan.receive().await) {
+    //        Ok(cmd) => match cmd {
+    //            Command::Version => reply(env!("CARGO_PKG_VERSION"), true),
+    //            Command::Out { mask } => {
+    //                sipo_out.send(mask).await;
+    //                reply("", true)
+    //            }
+    //            Command::Led { index, color } => {
+    //                leds_backlight.set_led(index, color);
+    //                leds_backlight.refresh().await;
+    //                reply("", true)
+    //            }
+    //            _ => reply("Invalid Command", true),
+    //        },
+    //        Err(_) => reply("Uknow Connand: {}", true),
+    //    };
+    //    out_chan.send(return_msg).await;
+    //    led.toggle();
+    //}
 }
