@@ -1,19 +1,30 @@
 use core::str::FromStr;
 use heapless::String;
 
+use crate::led_colors::Color;
+
 fn hex_to_u8(input: &str) -> Option<u8> {
-    let pulita = input.trim();
-    let solo_hex = pulita
+    let clean = input.trim();
+    let solo_hex = clean
         .strip_prefix("0x")
-        .or_else(|| pulita.strip_prefix("0X"))
-        .unwrap_or(pulita);
+        .or_else(|| clean.strip_prefix("0X"))
+        .unwrap_or(clean);
     u8::from_str_radix(solo_hex, 16).ok()
+}
+
+fn hex_to_u16(input: &str) -> Option<u16> {
+    let clean = input.trim();
+    let solo_hex = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+        .unwrap_or(clean);
+    u16::from_str_radix(solo_hex, 16).ok()
 }
 
 #[derive(Debug)]
 pub enum Command {
     Ping { payload: String<16> },
-    Led { on: bool },
+    Led { index: usize, color: Color },
     Out { mask: u8 },
     Version,
 }
@@ -34,10 +45,30 @@ impl TryFrom<String<128>> for Command {
                 })
             }
             "led" => {
-                let arg = tokens.next().ok_or("Missing LED state")?;
-                let on = arg == "on" || arg == "1";
-                Ok(Command::Led { on })
+                let idx_arg = tokens.next().ok_or("Missing index")?;
+                let idx = usize::from_str(idx_arg).map_err(|_| "Invalid index")?;
+
+                let color_arg = tokens.next().ok_or("Missing color")?;
+                let color_str: String<16> =
+                    String::try_from(color_arg).map_err(|_| "Color too long")?;
+
+                let color = match color_str.as_str() {
+                    "red" => Ok(Color::RED),
+                    "green" => Ok(Color::GREEN),
+                    "blue" => Ok(Color::BLUE),
+                    "yellow" => Ok(Color::YELLOW),
+                    "cyan" => Ok(Color::CYAN),
+                    "magenta" => Ok(Color::MAGENTA),
+                    "white" => Ok(Color::WHITE),
+                    _ => Err("Invalid Color"),
+                };
+
+                Ok(Command::Led {
+                    index: idx,
+                    color: color?,
+                })
             }
+
             "out" => {
                 let arg = tokens.next().ok_or("Missing out bit mask")?;
                 if let Some(mask) = hex_to_u8(arg) {
