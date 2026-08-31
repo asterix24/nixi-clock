@@ -3,15 +3,6 @@ use heapless::String;
 
 use crate::led_colors::Color;
 
-fn hex_to_u8(input: &str) -> Option<u8> {
-    let clean = input.trim();
-    let solo_hex = clean
-        .strip_prefix("0x")
-        .or_else(|| clean.strip_prefix("0X"))
-        .unwrap_or(clean);
-    u8::from_str_radix(solo_hex, 16).ok()
-}
-
 fn hex_to_u16(input: &str) -> Option<u16> {
     let clean = input.trim();
     let solo_hex = clean
@@ -25,7 +16,7 @@ fn hex_to_u16(input: &str) -> Option<u16> {
 pub enum Command {
     Ping { payload: String<16> },
     Led { index: usize, color: Color },
-    Out { mask: u8 },
+    Out { mask: u16 },
     Version,
 }
 
@@ -71,7 +62,7 @@ impl TryFrom<String<128>> for Command {
 
             "out" => {
                 let arg = tokens.next().ok_or("Missing out bit mask")?;
-                if let Some(mask) = hex_to_u8(arg) {
+                if let Some(mask) = hex_to_u16(arg) {
                     Ok(Command::Out { mask })
                 } else {
                     Err("Invalid input")

@@ -18,7 +18,9 @@ use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::spi::{Blocking, Phase, Polarity, Spi};
 use embassy_rp::{bind_interrupts, dma, usb};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_time::Timer;
 use embedded_io_async::Write;
+use portable_atomic::{AtomicU16, Ordering};
 use static_cell::StaticCell;
 
 use heapless::{String, Vec};
@@ -44,6 +46,8 @@ const HELLO_MSG: &str = concat!(
 );
 
 const N_LEDS_BACKLIGHT: usize = 24;
+const DISPLAY_HZ: u64 = 25;
+const DISPLAY_PERIOD_MS: u64 = 1000 / DISPLAY_HZ;
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
@@ -58,22 +62,22 @@ const WIFI_PASSWORD_FOLDBACK: &str = env!("PASSWORD_FOLDBACK");
 
 static PROTO_PARSE: Channel<CriticalSectionRawMutex, String<128>, 2> = Channel::new();
 static PROTO_RET: Channel<CriticalSectionRawMutex, String<64>, 2> = Channel::new();
-static SIPO_OUT: Channel<CriticalSectionRawMutex, u8, 2> = Channel::new();
+static SIPO_MASK: AtomicU16 = AtomicU16::new(0);
 
 #[embassy_executor::task]
-async fn sipo_task(mut sipo: Spi<'static, SPI1, Blocking>, mut latch: Output<'static>) {
+async fn display_task(mut sipo: Spi<'static, SPI1, Blocking>, mut latch: Output<'static>) {
     loop {
-        let data = SIPO_OUT.receive().await;
-        if let Ok(_) = sipo.blocking_write(&mut [data]) {
-            embassy_time::Timer::after_micros(1).await;
-            latch.set_level(Level::High);
-            embassy_time::Timer::after_micros(1).await;
-            latch.set_level(Level::Low);
-        } else {
+        let mask = SIPO_MASK.load(Ordering::Relaxed);
+        let mut buf = [(mask >> 8) as u8, mask as u8];
+        if sipo.blocking_write(&mut buf).is_err() {
             error!("unable to write sipo");
+        } else {
+            Timer::after_micros(1).await;
+            latch.set_level(Level::High);
+            Timer::after_micros(1).await;
+            latch.set_level(Level::Low);
         }
-
-        embassy_time::Timer::after_millis(500).await;
+        Timer::after_millis(DISPLAY_PERIOD_MS).await;
     }
 }
 
@@ -97,15 +101,14 @@ async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'sta
 
 #[embassy_executor::task]
 async fn clock_task() -> ! {
-    let mut data: u8 = 0;
-    let sipo_out = SIPO_OUT.dyn_sender();
+    let mut data: u16 = 0;
     loop {
-        embassy_time::Timer::after_millis(1000).await;
-        sipo_out.send(data).await;
+        Timer::after_millis(1000).await;
+        SIPO_MASK.store(data, Ordering::Relaxed);
         if data == 0 {
             data = 1;
         }
-        data = data << 1;
+        data <<= 1;
     }
 }
 
@@ -281,41 +284,38 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(net_task(runner)));
     spawner.spawn(unwrap!(connection_task(stack, control)));
     spawner.spawn(unwrap!(shell_task(stack)));
-    spawner.spawn(unwrap!(sipo_task(sipo, sipo_load)));
+    spawner.spawn(unwrap!(display_task(sipo, sipo_load)));
     //spawner.spawn(unwrap!(clock_task()));
 
     info!("clk {}", clk_sys_freq());
 
     let in_chan = PROTO_PARSE.dyn_receiver();
     let out_chan = PROTO_RET.dyn_sender();
-    let sipo_out = SIPO_OUT.dyn_sender();
 
-    loop {
-        for i in 0..N_LEDS_BACKLIGHT {
-            leds_backlight.set_led(i, Color::RED);
-        }
+    for i in 0..N_LEDS_BACKLIGHT {
+        leds_backlight.set_led(i, Color::RED);
         leds_backlight.refresh().await;
-        led.toggle();
+        leds_backlight.all_off();
     }
 
-    //loop {
-    //    let return_msg = match Command::try_from(in_chan.receive().await) {
-    //        Ok(cmd) => match cmd {
-    //            Command::Version => reply(env!("CARGO_PKG_VERSION"), true),
-    //            Command::Out { mask } => {
-    //                sipo_out.send(mask).await;
-    //                reply("", true)
-    //            }
-    //            Command::Led { index, color } => {
-    //                leds_backlight.set_led(index, color);
-    //                leds_backlight.refresh().await;
-    //                reply("", true)
-    //            }
-    //            _ => reply("Invalid Command", true),
-    //        },
-    //        Err(_) => reply("Uknow Connand: {}", true),
-    //    };
-    //    out_chan.send(return_msg).await;
-    //    led.toggle();
-    //}
+    loop {
+        let return_msg = match Command::try_from(in_chan.receive().await) {
+            Ok(cmd) => match cmd {
+                Command::Version => reply(env!("CARGO_PKG_VERSION"), true),
+                Command::Out { mask } => {
+                    SIPO_MASK.store(mask, Ordering::Relaxed);
+                    reply("", true)
+                }
+                Command::Led { index, color } => {
+                    leds_backlight.set_led(index, color);
+                    leds_backlight.refresh().await;
+                    reply("", true)
+                }
+                _ => reply("Invalid Command", true),
+            },
+            Err(_) => reply("Uknow Connand: {}", true),
+        };
+        out_chan.send(return_msg).await;
+        led.toggle();
+    }
 }
