@@ -7,6 +7,28 @@
 - Firmware in Rust con Embassy (`embassy-rp`, `embassy-net`)
 - Lista di credenziali WiFi definita in fase di build: `SSID`, `PASSWORD`, `SSID_FOLDBACK`, `PASSWORD_FOLDBACK`
 
+## Struttura delle cartelle
+
+```text
+firmware/
+├── app/          applicativo (crate nixi-clock, memory.x a 0x10081000)
+├── bootloader/   bootloader (crate nixi-clock-bootloader, memory.x a 0x10000000)
+├── cyw43/        blob del chip WiFi, condivisi da app e bootloader
+├── tools/        mkimage.py: aggiunge l'header al binario dell'app
+├── Makefile      `make image` -> out/nixi-clock.img, `make flash HOST=<ip>`
+├── .cargo/       target e runner comuni
+└── Agent.md
+```
+
+I due crate sono indipendenti (ognuno con il proprio `Cargo.lock` e `target/`): si compilano con `cargo build` dentro la rispettiva cartella.
+
+`make image` compila l'app, ne estrae il binario e antepone l'header (magic, md5, lunghezza): il file `out/nixi-clock.img` è quello da inviare via tftp al bootloader (`make flash HOST=<ip>`). Il magic in `tools/mkimage.py` va tenuto allineato a `bootloader/src/header.rs`.
+
+## Coding style
+
+- commit in inglese
+- commenti in inglese
+
 ## Bootloader
 
 La scheda prevede un bootloader piccolo e non modificabile per programmare il fw.
@@ -27,7 +49,7 @@ La memoria viene ripartita nel seguente modo:
 
 ### Header applicativo
 
-L'header è lungo 24 byte:
+L'header è lungo 24 byte, con i campi numerici in little-endian:
 
 | Campo | Dimensione |
 | --- | --- |
@@ -62,6 +84,25 @@ La validazione controlla l'header e l'md5 del fw.
 
 L'header viene scritto per ultimo: è ciò che rende valido il fw.
 
+## Mappa della flash
+
+| Partizione | Indirizzo | Dimensione |
+| --- | --- | --- |
+| bootloader (con BOOT2) | `0x10000000` | 512 KB |
+| header applicativo | `0x10080000` | 4 KB |
+| applicativo | `0x10081000` | 1532 KB |
+
+Definita in `bootloader/src/partition.rs`, `bootloader/memory.x` e `memory.x` dell'applicativo (con `boot2-none` su `embassy-rp`): vanno tenuti allineati.
+
+## applicativo
+
+Il sisteme di build compila il binario da poter pushare sul server tftp.
+
+Il build compila il fw in release e calcola anche l'md5 da usare per l'header. Alla fine avrò un binario con:
+
+- header all'inizio
+- binario del firmware
+
 ## Vincoli
 
 - La flash si cancella a settori da 4 KB e si programma a pagine da 256 byte: l'header occupa almeno un settore proprio.
@@ -76,8 +117,8 @@ L'header viene scritto per ultimo: è ciò che rende valido il fw.
 - I dati tftp sono sfalsati di 24 byte rispetto alle pagine della flash: la scrittura deve passare da un buffer di pagina.
 - il timeout all'avvio è di 2 s, contati da quando connessione WiFi e verifica del fw sono terminate
 - Algoritmo md5
-- magic numeber lungo 4byte
+- magic number lungo 4 byte, campi numerici in little-endian
 
 ## Da definire
 
-- Dimensione e indirizzo di ogni partizione
+- Valore definitivo del magic number (nel codice è provvisorio: `0x4958494E`, "NIXI")
