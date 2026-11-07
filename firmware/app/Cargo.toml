@@ -27,6 +27,7 @@ embassy-rp = { version = "0.10.0", features = [
   "time-driver",
   "critical-section-impl",
   "rp2040",
+  "boot2-none",
 ] }
 embassy-net = { version = "0.9.0", features = [
   "defmt",

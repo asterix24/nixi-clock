@@ -199,9 +199,9 @@ async fn main(spawner: Spawner) {
 
     let mut rng = RoscRng;
 
-    let fw = aligned_bytes!("../firmware/43439A0.bin");
-    let clm = aligned_bytes!("../firmware/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../firmware/nvram_rp2040.bin");
+    let fw = aligned_bytes!("../../cyw43/43439A0.bin");
+    let clm = aligned_bytes!("../../cyw43/43439A0_clm.bin");
+    let nvram = aligned_bytes!("../../cyw43/nvram_rp2040.bin");
 
     let mut led = Output::new(p.PIN_22, Level::Low);
     let pwr = Output::new(p.PIN_23, Level::Low);
