@@ -27,7 +27,7 @@ use tftp::{EVENTS, Event};
 
 type NetStack = embassy_net::Stack<'static>;
 
-/// Attesa prima del salto, dopo WiFi e verifica del fw.
+/// Delay before the jump, after WiFi and fw verification.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(2);
 const RETRY_PERIOD: Duration = Duration::from_secs(2);
 const DHCP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,9 +62,9 @@ async fn main(spawner: Spawner) {
     spawner.spawn(logger_task(p.USB).unwrap());
     info!("nixi-clock bootloader v{}", env!("CARGO_PKG_VERSION"));
 
-    let fw = aligned_bytes!("../../firmware/43439A0.bin");
-    let clm = aligned_bytes!("../../firmware/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../../firmware/nvram_rp2040.bin");
+    let fw = aligned_bytes!("../../cyw43/43439A0.bin");
+    let clm = aligned_bytes!("../../cyw43/43439A0_clm.bin");
+    let nvram = aligned_bytes!("../../cyw43/nvram_rp2040.bin");
 
     let pwr = Output::new(p.PIN_23, Level::Low);
     let cs = Output::new(p.PIN_25, Level::High);
@@ -100,7 +100,7 @@ async fn main(spawner: Spawner) {
     let flash = Flash::new_blocking(p.FLASH);
     let mut flash = Some(flash);
 
-    // 1. WiFi (un giro sulla lista di credenziali) e, se connesso, server tftp.
+    // 1. WiFi (one pass over the credentials list) and, if connected, the tftp server.
     let mut tftp_up = false;
     if wifi_up(&mut control, stack).await {
         spawner
@@ -108,16 +108,16 @@ async fn main(spawner: Spawner) {
         tftp_up = true;
     }
 
-    // 2. Validazione del fw (header + md5).
+    // 2. Fw validation (header + md5).
     let mut valid = header::read_valid().is_some();
     info!("fw {}", if valid { "valid" } else { "invalid" });
 
-    // 3. Fw valido: salta subito se manca la rete, altrimenti dopo il timeout.
+    // 3. Valid fw and no network: jump right away.
     if valid && !tftp_up {
         jump::jump_to_app();
     }
 
-    // 4. Fw non valido e WiFi assente: riprova finché non si connette.
+    // 4. Invalid fw and no WiFi: keep retrying until connected.
     while !tftp_up {
         Timer::after(RETRY_PERIOD).await;
         if wifi_up(&mut control, stack).await {
@@ -128,7 +128,7 @@ async fn main(spawner: Spawner) {
         }
     }
 
-    // 5. Attesa eventi tftp; con fw valido, scaduto il timeout si salta.
+    // 5. Wait for tftp events; with a valid fw, jump when the timeout expires.
     loop {
         let ev = if valid {
             match with_timeout(BOOT_TIMEOUT, EVENTS.receive()).await {
@@ -139,7 +139,7 @@ async fn main(spawner: Spawner) {
             EVENTS.receive().await
         };
         match ev {
-            Event::Started => valid = false, // annulla il salto: il fw sta per cambiare
+            Event::Started => valid = false, // cancels the jump: the fw is about to change
             Event::Finished(true) => jump::jump_to_app(),
             Event::Finished(false) => {
                 warn!("Update fail");
@@ -149,7 +149,7 @@ async fn main(spawner: Spawner) {
     }
 }
 
-/// Un tentativo di connessione + attesa dell'indirizzo DHCP.
+/// One connection attempt plus waiting for the DHCP address.
 async fn wifi_up(control: &mut cyw43::Control<'static>, stack: &NetStack) -> bool {
     if !wifi::connect_any(control).await {
         return false;

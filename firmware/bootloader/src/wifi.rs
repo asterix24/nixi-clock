@@ -1,4 +1,4 @@
-//! Connessione WiFi con lista di credenziali.
+//! WiFi connection using a list of credentials.
 
 use cyw43::{Control, JoinOptions};
 use embassy_time::{Duration, with_timeout};
@@ -9,7 +9,7 @@ pub struct Credentials {
     pub password: &'static str,
 }
 
-/// Lista in ordine di priorità, definita in fase di build.
+/// Credentials in priority order, defined at build time.
 pub const CREDENTIALS: &[Credentials] = &[
     Credentials {
         ssid: env!("SSID"),
@@ -23,7 +23,7 @@ pub const CREDENTIALS: &[Credentials] = &[
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Un giro sulla lista di credenziali. `true` alla prima connessione riuscita.
+/// One pass over the credentials list. Returns `true` on the first successful join.
 pub async fn connect_any(control: &mut Control<'static>) -> bool {
     for c in CREDENTIALS {
         info!("wifi: try connect to '{}'", c.ssid);

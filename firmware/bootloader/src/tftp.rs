@@ -1,5 +1,5 @@
-//! Server tftp minimale: solo WRQ in modalità octet, blocchi da 512 byte.
-//! Risponde dalla stessa porta 69 (nessun TID dedicato) e ignora le opzioni.
+//! Minimal tftp server: WRQ only, octet mode, 512 byte blocks.
+//! It answers from port 69 itself (no dedicated TID) and ignores options.
 
 use embassy_futures::select::{Either, select};
 use embassy_net::udp::{PacketMetadata, UdpSocket};
@@ -20,7 +20,7 @@ const OP_DATA: u16 = 3;
 const OP_ACK: u16 = 4;
 const OP_ERROR: u16 = 5;
 
-/// Eventi verso il flusso di avvio.
+/// Events sent to the boot flow.
 #[derive(Clone, Copy)]
 pub enum Event {
     Started,
@@ -43,7 +43,7 @@ fn error(buf: &mut [u8], code: u16, msg: &str) -> usize {
     5 + m.len()
 }
 
-/// Un trasferimento in corso.
+/// A transfer in progress.
 struct Session {
     peer: IpEndpoint,
     next_block: u16,
@@ -64,7 +64,7 @@ pub async fn tftp_task(stack: Stack<'static>, mut updater: Updater) -> ! {
     let mut session: Option<Session> = None;
 
     loop {
-        // Con un trasferimento in corso, il silenzio oltre il timeout lo annulla.
+        // During a transfer, silence longer than the timeout cancels it.
         let rx = if session.is_some() {
             match select(sock.recv_from(&mut pkt), Timer::after(TRANSFER_TIMEOUT)).await {
                 Either::First(r) => r,
@@ -104,7 +104,7 @@ pub async fn tftp_task(stack: Stack<'static>, mut updater: Updater) -> ! {
                 }
                 let block = u16::from_be_bytes([pkt[2], pkt[3]]);
                 if block == s.next_block.wrapping_sub(1) {
-                    // ritrasmissione: ri-ack senza riscrivere
+                    // retransmission: ack again without rewriting
                     let l = ack(&mut out, block);
                     let _ = sock.send_to(&out[..l], peer).await;
                     continue;

@@ -1,11 +1,11 @@
-//! Header applicativo: magic (4) | md5 (16) | lunghezza fw (4), little-endian.
+//! Application header: magic (4) | md5 (16) | fw length (4), little-endian.
 
 use md5::{Digest, Md5};
 
 use crate::partition;
 
 pub const HEADER_LEN: usize = 24;
-/// Valore provvisorio ("NIXI"): da definire.
+/// Provisional value ("NIXI"): to be defined.
 pub const MAGIC: u32 = 0x4958_494E;
 
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
@@ -44,9 +44,9 @@ impl Header {
         out
     }
 
-    /// Calcola l'md5 del fw in flash e lo confronta con quello dell'header.
+    /// Computes the md5 of the fw in flash and compares it with the header one.
     pub fn verify_app(&self) -> bool {
-        // SAFETY: len già validata da `parse`; nessuna scrittura concorrente.
+        // SAFETY: len already validated by `parse`; no concurrent write.
         let app = unsafe { partition::app_bytes(self.len as usize) };
         md5_of(app) == self.md5
     }
@@ -60,7 +60,7 @@ pub fn md5_of(data: &[u8]) -> [u8; 16] {
     h.finalize().into()
 }
 
-/// Header presente in flash, se valido (magic, lunghezza e md5 corretti).
+/// Header stored in flash, if valid (magic, length and md5 are correct).
 pub fn read_valid() -> Option<Header> {
     let h = Header::parse(partition::header_bytes()).ok()?;
     h.verify_app().then_some(h)

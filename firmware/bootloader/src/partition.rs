@@ -1,5 +1,5 @@
-//! Mappa della flash. Gli offset sono relativi all'inizio della flash
-//! (quelli richiesti da `embassy_rp::flash`); gli indirizzi XIP sono per la lettura.
+//! Flash map. Offsets are relative to the start of the flash (as required by
+//! `embassy_rp::flash`); XIP addresses are used for reading.
 
 pub const FLASH_SIZE: usize = 2 * 1024 * 1024;
 pub const XIP_BASE: usize = 0x1000_0000;
@@ -19,15 +19,15 @@ pub const fn xip(offset: usize) -> usize {
     XIP_BASE + offset
 }
 
-/// Il fw applicativo, letto in XIP.
+/// The application firmware, read through XIP.
 ///
 /// # Safety
-/// `len` deve essere <= `APP_MAX_SIZE`; nessuna scrittura in flash in corso.
+/// `len` must be <= `APP_MAX_SIZE` and no flash write may be in progress.
 pub unsafe fn app_bytes(len: usize) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(xip(APP_OFFSET) as *const u8, len) }
 }
 
 pub fn header_bytes() -> &'static [u8] {
-    // SAFETY: la partizione header è sempre mappata in XIP.
+    // SAFETY: the header partition is always mapped in XIP.
     unsafe { core::slice::from_raw_parts(xip(HEADER_OFFSET) as *const u8, crate::header::HEADER_LEN) }
 }

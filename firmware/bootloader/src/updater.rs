@@ -1,4 +1,4 @@
-//! Scrittura del fw in flash a partire dallo stream tftp (header + fw).
+//! Writes the fw to flash from the tftp stream (header + fw).
 
 use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::peripherals::FLASH;
@@ -21,9 +21,9 @@ pub struct Updater {
     header: Option<Header>,
     page: [u8; PAGE_SIZE],
     page_fill: usize,
-    /// byte di fw già scritti in flash (pagine complete)
+    /// fw bytes already written to flash (complete pages)
     written: usize,
-    /// byte di fw ricevuti
+    /// fw bytes received
     received: usize,
 }
 
@@ -32,7 +32,7 @@ impl Updater {
         Self { flash, header: None, page: [0xFF; PAGE_SIZE], page_fill: 0, written: 0, received: 0 }
     }
 
-    /// Inizio trasferimento: tutto lo stato precedente è scartato.
+    /// Start of a transfer: any previous state is discarded.
     pub fn reset(&mut self) {
         self.header = None;
         self.page_fill = 0;
@@ -40,11 +40,11 @@ impl Updater {
         self.received = 0;
     }
 
-    /// Dati in ordine del file. La prima chiamata deve contenere l'header.
+    /// File data, in order. The first call must contain the header.
     pub fn push(&mut self, mut data: &[u8]) -> Result<(), UpdateError> {
         if self.header.is_none() {
             let h = Header::parse(data).map_err(UpdateError::Header)?;
-            // Invalida il fw corrente prima di toccare l'applicativo.
+            // Invalidate the current fw before touching the application.
             self.flash
                 .blocking_erase(HEADER_OFFSET as u32, (HEADER_OFFSET + HEADER_SIZE) as u32)
                 .map_err(|_| UpdateError::Flash)?;
@@ -82,7 +82,7 @@ impl Updater {
         Ok(())
     }
 
-    /// Fine file: scrive l'ultima pagina, verifica l'md5 e scrive l'header.
+    /// End of file: write the last page, verify the md5 and write the header.
     pub fn finish(&mut self) -> Result<(), UpdateError> {
         let h = self.header.ok_or(UpdateError::Length)?;
         if self.received != h.len as usize {
@@ -91,12 +91,12 @@ impl Updater {
         if self.page_fill > 0 {
             self.flush_page()?;
         }
-        // SAFETY: len validata da Header::parse; scrittura terminata.
+        // SAFETY: len validated by Header::parse; writing is finished.
         let app = unsafe { app_bytes(h.len as usize) };
         if md5_of(app) != h.md5 {
             return Err(UpdateError::Md5);
         }
-        // L'header è scritto per ultimo: è ciò che rende valido il fw.
+        // The header is written last: it is what makes the fw valid.
         let mut page = [0xFFu8; PAGE_SIZE];
         page[..HEADER_LEN].copy_from_slice(&h.to_bytes());
         self.flash.blocking_write(HEADER_OFFSET as u32, &page).map_err(|_| UpdateError::Flash)?;
