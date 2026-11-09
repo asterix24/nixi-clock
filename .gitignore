@@ -21,3 +21,4 @@ Status Report.Txt
 .envrc
 firmware/bootloader/target
 firmware/out
+__pycache__/
