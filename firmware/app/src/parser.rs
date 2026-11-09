@@ -18,6 +18,8 @@ pub enum Command {
     Led { index: usize, color: Color },
     Out { mask: u16 },
     Version,
+    /// Reboot the board: the only way into the bootloader.
+    Reset,
 }
 
 impl TryFrom<String<128>> for Command {
@@ -26,7 +28,7 @@ impl TryFrom<String<128>> for Command {
     fn try_from(value: String<128>) -> Result<Self, Self::Error> {
         let mut tokens = value.split_whitespace();
 
-        let cmd_str = tokens.next().ok_or("Empty command").unwrap();
+        let cmd_str = tokens.next().ok_or("Empty command")?;
 
         match cmd_str {
             "ping" => {
@@ -69,14 +71,19 @@ impl TryFrom<String<128>> for Command {
                 }
             }
             "version" => Ok(Command::Version),
+            "reset" => Ok(Command::Reset),
             _ => Err("Unknown command"),
         }
     }
 }
 
 pub fn reply(payload: &str, success: bool) -> String<64> {
-    let mut ret = String::from_str(payload).unwrap();
-    ret.push_str(if success { "\nOK\n" } else { "\nErr\n" })
-        .unwrap();
+    let mut ret = String::new();
+    // A payload that does not fit is dropped: the status is always sent.
+    let _ = ret.push_str(payload);
+    if ret.push_str(if success { "\nOK\n" } else { "\nErr\n" }).is_err() {
+        ret.clear();
+        let _ = ret.push_str(if success { "\nOK\n" } else { "\nErr\n" });
+    }
     ret
 }

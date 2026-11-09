@@ -4,7 +4,7 @@
 
 use core::str::from_utf8;
 
-use cyw43::{JoinOptions, aligned_bytes};
+use cyw43::aligned_bytes;
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
 
 use embassy_executor::Spawner;
@@ -23,17 +23,32 @@ use embedded_io_async::Write;
 use portable_atomic::{AtomicU16, Ordering};
 use static_cell::StaticCell;
 
-use heapless::{String, Vec};
+use heapless::String;
 use log::{error, info};
 
 use defmt::*;
 // defmt Logging
-use {defmt_rtt as _, panic_probe as _};
+use defmt_rtt as _;
+
+#[cfg(debug_assertions)]
+use panic_probe as _;
+
+/// In release a panic must not leave the board stuck: the reset goes through
+/// the bootloader, where a new fw can be loaded.
+#[cfg(not(debug_assertions))]
+mod panic {
+    // In its own module: the `defmt::*` glob import shadows `panic_handler`.
+    #[panic_handler]
+    fn panic(_: &core::panic::PanicInfo) -> ! {
+        cortex_m::peripheral::SCB::sys_reset()
+    }
+}
 
 use nixi_clock::{
     led_colors::Color,
     leds::LedManager,
     parser::{Command, reply},
+    wifi,
 };
 
 type NetStack = embassy_net::Stack<'static>;
@@ -54,11 +69,6 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
-
-const WIFI_NETWORK: &str = env!("SSID");
-const WIFI_PASSWORD: &str = env!("PASSWORD");
-const WIFI_NETWORK_FOLDBACK: &str = env!("SSID_FOLDBACK");
-const WIFI_PASSWORD_FOLDBACK: &str = env!("PASSWORD_FOLDBACK");
 
 static PROTO_PARSE: Channel<CriticalSectionRawMutex, String<128>, 2> = Channel::new();
 static PROTO_RET: Channel<CriticalSectionRawMutex, String<64>, 2> = Channel::new();
@@ -116,19 +126,8 @@ async fn clock_task() -> ! {
 async fn connection_task(stack: &'static NetStack, mut control: NetControl) -> ! {
     loop {
         if !stack.is_link_up() {
-            let mut ssid = WIFI_NETWORK;
-            let mut pass = WIFI_PASSWORD;
-            let mut flag = true;
-            while let Err(err) = control.join(ssid, JoinOptions::new(pass.as_bytes())).await {
-                info!("join failed: {:?}", err);
-                if flag {
-                    ssid = WIFI_NETWORK_FOLDBACK;
-                    pass = WIFI_PASSWORD_FOLDBACK;
-                } else {
-                    ssid = WIFI_NETWORK;
-                    pass = WIFI_PASSWORD;
-                }
-                flag = !flag;
+            while !wifi::join_any(&mut control).await {
+                Timer::after_secs(2).await;
             }
             info!("waiting for link...");
             stack.wait_link_up().await;
@@ -176,11 +175,19 @@ async fn shell_task(stack: &'static NetStack) -> ! {
                 }
             };
 
-            info!("rxd {}", from_utf8(&tmp_buffer[..n]).unwrap());
+            // Not utf8 or too long for the parser: refuse it, never panic.
+            let line = from_utf8(&tmp_buffer[..n])
+                .ok()
+                .and_then(|s| String::<128>::try_from(s).ok());
+            let Some(line) = line else {
+                if socket.write_all(reply("Invalid input", false).as_bytes()).await.is_err() {
+                    break;
+                }
+                continue;
+            };
+            info!("rxd {}", line.as_str());
 
-            PROTO_PARSE
-                .send(String::from_utf8(Vec::from_slice(&tmp_buffer[..n]).unwrap()).unwrap())
-                .await;
+            PROTO_PARSE.send(line).await;
 
             let ret_str = PROTO_RET.receive().await;
             if let Err(e) = socket.write_all(ret_str.as_bytes()).await {
@@ -311,9 +318,15 @@ async fn main(spawner: Spawner) {
                     leds_backlight.refresh().await;
                     reply("", true)
                 }
-                _ => reply("Invalid Command", true),
+                Command::Reset => {
+                    out_chan.send(reply("", true)).await;
+                    // Let the reply leave the board, then restart from the bootloader.
+                    Timer::after_millis(500).await;
+                    cortex_m::peripheral::SCB::sys_reset()
+                }
+                _ => reply("Invalid Command", false),
             },
-            Err(_) => reply("Uknow Connand: {}", true),
+            Err(e) => reply(e, false),
         };
         out_chan.send(return_msg).await;
         led.toggle();
