@@ -115,7 +115,7 @@ Il build compila il fw in release e calcola anche l'md5 da usare per l'header. A
 - se nessuna credenziale funziona, lo segnala con il logger attuale del firmware
 - Formato del file: header di 24 byte in testa al file, seguito subito dal fw, che occupa il resto del primo blocco tftp e i blocchi successivi
 - I dati tftp sono sfalsati di 24 byte rispetto alle pagine della flash: la scrittura deve passare da un buffer di pagina.
-- il timeout all'avvio è di 2 s, contati da quando connessione WiFi e verifica del fw sono terminate
+- il timeout all'avvio è di 2 s, contati da quando la verifica del fw sono terminate
 - Algoritmo md5
 - magic number lungo 4 byte, campi numerici in little-endian
 

@@ -1,36 +1,26 @@
 #![no_std]
 #![no_main]
+#![allow(async_fn_in_trait)]
 
-mod header;
-mod jump;
-mod partition;
-mod tftp;
-mod updater;
-mod wifi;
-
-use cyw43::aligned_bytes;
+use cyw43::{JoinOptions, aligned_bytes};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
+
 use embassy_executor::Spawner;
 use embassy_net::StackResources;
 use embassy_rp::clocks::RoscRng;
-use embassy_rp::flash::Flash;
+use embassy_rp::clocks::clk_sys_freq;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, PIO0, USB};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::{bind_interrupts, dma, usb};
-use embassy_time::{Duration, Timer, with_timeout};
-use log::{info, warn};
 use static_cell::StaticCell;
+
+use defmt::*;
+use log::info;
 use {defmt_rtt as _, panic_probe as _};
 
-use tftp::{EVENTS, Event};
-
 type NetStack = embassy_net::Stack<'static>;
-
-/// Delay before the jump, after WiFi and fw verification.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(2);
-const RETRY_PERIOD: Duration = Duration::from_secs(2);
-const DHCP_TIMEOUT: Duration = Duration::from_secs(10);
+type NetControl = cyw43::Control<'static>;
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
@@ -38,9 +28,14 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
 
+const WIFI_NETWORK: &str = env!("SSID");
+const WIFI_PASSWORD: &str = env!("PASSWORD");
+const WIFI_NETWORK_FOLDBACK: &str = env!("SSID_FOLDBACK");
+const WIFI_PASSWORD_FOLDBACK: &str = env!("PASSWORD_FOLDBACK");
+
 #[embassy_executor::task]
-async fn logger_task(usb: embassy_rp::Peri<'static, USB>) {
-    let driver = usb::Driver::new(usb, Irqs);
+async fn logger_task(usb: embassy_rp::Peri<'static, embassy_rp::peripherals::USB>) {
+    let driver = embassy_rp::usb::Driver::new(usb, Irqs);
     embassy_usb_logger::run!(1024, log::LevelFilter::Info, driver);
 }
 
@@ -56,16 +51,54 @@ async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'sta
     runner.run().await
 }
 
+#[embassy_executor::task]
+async fn connection_task(stack: &'static NetStack, mut control: NetControl) -> ! {
+    loop {
+        if !stack.is_link_up() {
+            let mut ssid = WIFI_NETWORK;
+            let mut pass = WIFI_PASSWORD;
+            let mut flag = true;
+            while let Err(err) = control.join(ssid, JoinOptions::new(pass.as_bytes())).await {
+                info!("join failed: {:?}", err);
+                if flag {
+                    ssid = WIFI_NETWORK_FOLDBACK;
+                    pass = WIFI_PASSWORD_FOLDBACK;
+                } else {
+                    ssid = WIFI_NETWORK;
+                    pass = WIFI_PASSWORD;
+                }
+                flag = !flag;
+            }
+            info!("waiting for link...");
+            stack.wait_link_up().await;
+
+            info!("waiting for DHCP...");
+            stack.wait_config_up().await;
+
+            // And now we can use it!
+            info!("Stack is up!");
+            if let Some(config) = stack.config_v4() {
+                info!("IP: {}", config.address);
+            }
+            control.gpio_set(1, true).await;
+        }
+        embassy_time::Timer::after_secs(5).await;
+    }
+}
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
-    spawner.spawn(logger_task(p.USB).unwrap());
-    info!("nixi-clock bootloader v{}", env!("CARGO_PKG_VERSION"));
+
+    spawner.spawn(unwrap!(logger_task(p.USB)));
+
+    let mut rng = RoscRng;
 
     let fw = aligned_bytes!("../../cyw43/43439A0.bin");
     let clm = aligned_bytes!("../../cyw43/43439A0_clm.bin");
     let nvram = aligned_bytes!("../../cyw43/nvram_rp2040.bin");
 
+    let mut led = Output::new(p.PIN_22, Level::Low);
     let pwr = Output::new(p.PIN_23, Level::Low);
     let cs = Output::new(p.PIN_25, Level::High);
     let mut pio = Pio::new(p.PIO0, Irqs);
@@ -83,86 +116,35 @@ async fn main(spawner: Spawner) {
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
     let state = STATE.init(cyw43::State::new());
     let (net_device, mut control, runner) = cyw43::new(state, pwr, spi, fw, nvram).await;
-    spawner.spawn(cyw43_task(runner).unwrap());
-    control.init(clm).await;
 
+    spawner.spawn(unwrap!(cyw43_task(runner)));
+
+    control.init(clm).await;
+    control
+        .set_power_management(cyw43::PowerManagementMode::PowerSave)
+        .await;
+
+    let config = embassy_net::Config::dhcpv4(Default::default());
+
+    // Init network stack
     static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
     static STACK: StaticCell<NetStack> = StaticCell::new();
     let (stack, runner) = embassy_net::new(
         net_device,
-        embassy_net::Config::dhcpv4(Default::default()),
+        config,
         RESOURCES.init(StackResources::new()),
-        RoscRng.next_u64(),
+        rng.next_u64(),
     );
-    let stack = &*STACK.init(stack);
-    spawner.spawn(net_task(runner).unwrap());
 
-    let flash = Flash::new_blocking(p.FLASH);
-    let mut flash = Some(flash);
+    let stack = STACK.init(stack);
 
-    // 1. WiFi (one pass over the credentials list) and, if connected, the tftp server.
-    let mut tftp_up = false;
-    if wifi_up(&mut control, stack).await {
-        spawner
-            .spawn(tftp::tftp_task(*stack, updater::Updater::new(flash.take().unwrap())).unwrap());
-        tftp_up = true;
-    }
+    spawner.spawn(unwrap!(net_task(runner)));
+    spawner.spawn(unwrap!(connection_task(stack, control)));
 
-    // 2. Fw validation (header + md5).
-    let mut valid = header::read_valid().is_some();
-    info!("fw {}", if valid { "valid" } else { "invalid" });
+    info!("clk {}", clk_sys_freq());
 
-    // 3. Valid fw and no network: jump right away.
-    if valid && !tftp_up {
-        jump::jump_to_app();
-    }
-
-    // 4. Invalid fw and no WiFi: keep retrying until connected.
-    while !tftp_up {
-        Timer::after(RETRY_PERIOD).await;
-        if wifi_up(&mut control, stack).await {
-            spawner.spawn(
-                tftp::tftp_task(*stack, updater::Updater::new(flash.take().unwrap())).unwrap(),
-            );
-            tftp_up = true;
-        }
-    }
-
-    // 5. Wait for tftp events; with a valid fw, jump when the timeout expires.
     loop {
-        let ev = if valid {
-            match with_timeout(BOOT_TIMEOUT, EVENTS.receive()).await {
-                Ok(ev) => ev,
-                Err(_) => jump::jump_to_app(),
-            }
-        } else {
-            EVENTS.receive().await
-        };
-        match ev {
-            Event::Started => valid = false, // cancels the jump: the fw is about to change
-            Event::Finished(true) => jump::jump_to_app(),
-            Event::Finished(false) => {
-                warn!("Update fail");
-                valid = false;
-            }
-        }
-    }
-}
-
-/// One connection attempt plus waiting for the DHCP address.
-async fn wifi_up(control: &mut cyw43::Control<'static>, stack: &NetStack) -> bool {
-    if !wifi::connect_any(control).await {
-        return false;
-    }
-    match with_timeout(DHCP_TIMEOUT, stack.wait_config_up()).await {
-        Ok(()) => {
-            info!("Network up: {:?}", stack.config_v4().map(|c| c.address));
-            true
-        }
-        Err(_) => {
-            warn!("dhcp in timeout");
-            control.leave().await;
-            false
-        }
+        embassy_time::Timer::after_millis(250).await;
+        led.toggle();
     }
 }
