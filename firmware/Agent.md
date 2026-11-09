@@ -15,14 +15,25 @@ firmware/
 ├── bootloader/   bootloader (crate nixi-clock-bootloader, memory.x a 0x10000000)
 ├── cyw43/        blob del chip WiFi, condivisi da app e bootloader
 ├── tools/        mkimage.py: aggiunge l'header al binario dell'app
-├── Makefile      `make image` -> out/nixi-clock.img, `make flash HOST=<ip>`
+│                 mkuf2.py: uf2 completo (bootloader + header + app)
+│                 flash.py: reset dell'app e invio dell'immagine via tftp
+│                 check_sync.py: verifica che mappa flash e magic siano allineati
+├── Makefile      `make image`, `make flash HOST=<ip>`, `make uf2`, `make load`, `make check`
 ├── .cargo/       target e runner comuni
 └── Agent.md
 ```
 
 I due crate sono indipendenti (ognuno con il proprio `Cargo.lock` e `target/`): si compilano con `cargo build` dentro la rispettiva cartella.
 
-`make image` compila l'app, ne estrae il binario e antepone l'header (magic, md5, lunghezza): il file `out/nixi-clock.img` è quello da inviare via tftp al bootloader (`make flash HOST=<ip>`). Il magic in `tools/mkimage.py` va tenuto allineato a `bootloader/src/header.rs`.
+`make image` compila l'app, ne estrae il binario e antepone l'header (magic, md5, lunghezza): il file `out/nixi-clock.img` è quello da inviare via tftp al bootloader. Il magic in `tools/mkimage.py` va tenuto allineato a `bootloader/src/header.rs`.
+
+`make flash HOST=<ip>` usa `tools/flash.py`: manda il comando `reset` alla shell dell'applicativo (porta 20000) e ripete la richiesta tftp ogni 300 ms finché il bootloader risponde. Un client tftp standard ritrasmette troppo lentamente per centrare la finestra di 2 s.
+
+`make uf2` compila anche il bootloader e produce `out/nixi-clock-full.uf2`, con bootloader, header e applicativo ai rispettivi indirizzi: serve per programmare una scheda vergine dal boot ROM USB (BOOTSEL). La mappa in `tools/mkuf2.py` va tenuta allineata a `bootloader/src/partition.rs`. `make load` lo programma con `picotool`.
+
+`cargo run` nella cartella dell'app carica l'ELF senza header: il bootloader lo considera non valido. L'applicativo si programma con `make flash` oppure `make load`.
+
+`make check` (eseguito a ogni build) confronta mappa flash e magic tra sorgenti del bootloader, linker script e tool python.
 
 ## Coding style
 
@@ -38,6 +49,8 @@ Il bootloader deve:
 - implementare un server tftp
 - calcolare l'md5 dell'applicativo e verificarne l'integrità
 - all'avvio rimanere in ascolto di un fw via tftp e validarlo in base all'header ricevuto
+- rispondere al ping per tutto il tempo in cui resta in boot (feature `auto-icmp-echo-reply` di `embassy-net`)
+- in release, su panic, fare un reset invece di restare bloccato
 
 ### Partizioni della memoria
 
@@ -62,6 +75,7 @@ L'header è lungo 24 byte, con i campi numerici in little-endian:
 All'avvio il bootloader prova a connettersi al WiFi usando la lista di credenziali.
 
 - Se la connessione riesce, avvia il server tftp e passa alla validazione del fw.
+- Il WiFi è considerato connesso quando il join è riuscito e il DHCP ha assegnato un indirizzo (timeout 10 s sul join, 15 s sul DHCP).
 - Se nessuna credenziale funziona, passa direttamente alla validazione del fw.
 
 La validazione controlla l'header e l'md5 del fw.
@@ -82,6 +96,10 @@ La validazione controlla l'header e l'md5 del fw.
 7. Se coincidono, scrive il nuovo header nella sua partizione e salta all'applicativo.
 8. In caso contrario rimane nel boot.
 
+Dopo un trasferimento fallito il bootloader rivalida il fw in flash: se è ancora valido (trasferimento rifiutato prima di toccare la flash, ad esempio per magic errato) riparte il timeout di 2 s, altrimenti rimane in attesa di un fw.
+
+Il server accetta solo richieste di scrittura in modo `octet`; durante un trasferimento rifiuta le richieste di altri client.
+
 L'header viene scritto per ultimo: è ciò che rende valido il fw.
 
 ## Mappa della flash
@@ -95,6 +113,11 @@ L'header viene scritto per ultimo: è ciò che rende valido il fw.
 Definita in `bootloader/src/partition.rs`, `bootloader/memory.x` e `memory.x` dell'applicativo (con `boot2-none` su `embassy-rp`): vanno tenuti allineati.
 
 ## applicativo
+
+- comando `reset` sulla shell (porta 20000): riavvia la scheda, che passa dal bootloader
+- in release, su panic, fa un reset: così la scheda torna sempre raggiungibile dal bootloader
+- usa la stessa lista di credenziali WiFi del bootloader, con timeout sul join
+- risponde al ping
 
 Il sisteme di build compila il binario da poter pushare sul server tftp.
 
@@ -119,6 +142,4 @@ Il build compila il fw in release e calcola anche l'md5 da usare per l'header. A
 - Algoritmo md5
 - magic number lungo 4 byte, campi numerici in little-endian
 
-## Da definire
-
-- Valore definitivo del magic number (nel codice è provvisorio: `0x4958494E`, "NIXI")
+- valore del magic number: `0x4958494E` ("NIXI")
