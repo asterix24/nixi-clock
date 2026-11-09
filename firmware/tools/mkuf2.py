@@ -6,7 +6,7 @@ the flash) and the application image made by mkimage.py (header + fw).
 Only the used flash pages are emitted, so the gaps between partitions are
 left untouched by the RP2040 boot ROM.
 
-Keep the flash map in sync with bootloader/src/partition.rs.
+Keep the flash map in sync with common/src/partition.rs.
 """
 import struct
 import sys

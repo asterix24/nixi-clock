@@ -13,6 +13,7 @@
 firmware/
 ├── app/          applicativo (crate nixi-clock, memory.x a 0x10081000)
 ├── bootloader/   bootloader (crate nixi-clock-bootloader, memory.x a 0x10000000)
+├── common/       codice condiviso da app e bootloader (crate nixi-common)
 ├── cyw43/        blob del chip WiFi, condivisi da app e bootloader
 ├── tools/        mkimage.py: aggiunge l'header al binario dell'app
 │                 mkuf2.py: uf2 completo (bootloader + header + app)
@@ -23,17 +24,40 @@ firmware/
 └── Agent.md
 ```
 
-I due crate sono indipendenti (ognuno con il proprio `Cargo.lock` e `target/`): si compilano con `cargo build` dentro la rispettiva cartella.
+I crate `app` e `bootloader` sono indipendenti (ognuno con il proprio `Cargo.lock` e `target/`): si compilano con `cargo build` dentro la rispettiva cartella. Entrambi dipendono da `common/` tramite `path`.
 
-`make image` compila l'app, ne estrae il binario e antepone l'header (magic, md5, lunghezza): il file `out/nixi-clock.img` è quello da inviare via tftp al bootloader. Il magic in `tools/mkimage.py` va tenuto allineato a `bootloader/src/header.rs`.
+`make image` compila l'app, ne estrae il binario e antepone l'header (magic, md5, lunghezza): il file `out/nixi-clock.img` è quello da inviare via tftp al bootloader. Il magic in `tools/mkimage.py` va tenuto allineato a `common/src/header.rs`.
 
 `make flash HOST=<ip>` usa `tools/flash.py`: manda il comando `reset` alla shell dell'applicativo (porta 20000) e ripete la richiesta tftp ogni 300 ms finché il bootloader risponde. Un client tftp standard ritrasmette troppo lentamente per centrare la finestra di 2 s.
 
-`make uf2` compila anche il bootloader e produce `out/nixi-clock-full.uf2`, con bootloader, header e applicativo ai rispettivi indirizzi: serve per programmare una scheda vergine dal boot ROM USB (BOOTSEL). La mappa in `tools/mkuf2.py` va tenuta allineata a `bootloader/src/partition.rs`. `make load` lo programma con `picotool`.
+`make uf2` compila anche il bootloader e produce `out/nixi-clock-full.uf2`, con bootloader, header e applicativo ai rispettivi indirizzi: serve per programmare una scheda vergine dal boot ROM USB (BOOTSEL). La mappa in `tools/mkuf2.py` va tenuta allineata a `common/src/partition.rs`. `make load` lo programma con `picotool`.
 
 `cargo run` nella cartella dell'app carica l'ELF senza header: il bootloader lo considera non valido. L'applicativo si programma con `make flash` oppure `make load`.
 
-`make check` (eseguito a ogni build) confronta mappa flash e magic tra sorgenti del bootloader, linker script e tool python.
+`make check` (eseguito a ogni build) confronta mappa flash e magic tra `common/`, linker script e tool python.
+
+## Codice comune
+
+Il codice usato sia dal bootloader sia dall'applicativo sta nel crate `common/` (`nixi-common`, `no_std`), incluso dai due crate come dipendenza `path`.
+
+| Modulo | Contenuto |
+| --- | --- |
+| `wifi` | lista di credenziali (`SSID`, `PASSWORD`, `SSID_FOLDBACK`, `PASSWORD_FOLDBACK`), join con timeout e attesa DHCP (`connect_any`) |
+| `net` | avvio del CYW43 (pin, PIO, DMA, blob) e dello stack di rete, con i task `cyw43_task` e `net_task` (`net::start`) |
+| `logger` | task del logger USB |
+| `panic` | panic handler: `panic-probe` in debug, reset in release |
+| `partition` | mappa della flash |
+| `header` | formato dell'header e magic (solo parsing e serializzazione) |
+
+Regole:
+
+- Restano nel bootloader: server tftp, scrittura in flash, verifica md5 (`verify.rs`), salto all'applicativo.
+- Restano nell'applicativo: shell, parser, display, led.
+- `common/` non deve far crescere il bootloader: le funzioni che servono a uno solo dei due (ad esempio `tcp` di `embassy-net`) non vanno abilitate lì, ma nel `Cargo.toml` di chi le usa.
+- Niente workspace: `app` e `bootloader` tengono il proprio `Cargo.lock`, `target/` e profilo di build. Le versioni delle dipendenze condivise vanno tenute uguali nei tre `Cargo.toml`.
+- `bind_interrupts!` resta nei due `main.rs`: `net::start` riceve i binding come parametro e `logger_task` riceve il driver USB già costruito. Così ogni binario può aggiungere i propri handler (ad esempio `DMA_CH1` per i led).
+- Numero di socket e modalità di risparmio energetico del WiFi sono parametri di `net::start`, perché differiscono tra bootloader e applicativo.
+- `memory.x` e tool python ripetono mappa flash e magic: `make check` li confronta con `common/`.
 
 ## Coding style
 
@@ -110,7 +134,7 @@ L'header viene scritto per ultimo: è ciò che rende valido il fw.
 | header applicativo | `0x10080000` | 4 KB |
 | applicativo | `0x10081000` | 1532 KB |
 
-Definita in `bootloader/src/partition.rs`, `bootloader/memory.x` e `memory.x` dell'applicativo (con `boot2-none` su `embassy-rp`): vanno tenuti allineati.
+Definita in `common/src/partition.rs`, `bootloader/memory.x` e `memory.x` dell'applicativo (con `boot2-none` su `embassy-rp`): vanno tenuti allineati.
 
 ## applicativo
 

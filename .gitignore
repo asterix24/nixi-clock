@@ -22,3 +22,5 @@ Status Report.Txt
 firmware/bootloader/target
 firmware/out
 __pycache__/
+firmware/common/target
+firmware/common/Cargo.lock

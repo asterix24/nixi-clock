@@ -27,7 +27,7 @@ const DHCP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One pass over the credentials list. Returns `true` as soon as a network
 /// is joined and an address is obtained: only then the board is reachable.
-pub async fn connect_any(control: &mut Control<'static>, stack: Stack<'static>) -> bool {
+pub async fn connect_any(control: &mut Control<'_>, stack: Stack<'_>) -> bool {
     for c in CREDENTIALS {
         info!("wifi: try connect to '{}'", c.ssid);
         match with_timeout(

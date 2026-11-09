@@ -1,0 +1,43 @@
+[package]
+edition = "2024"
+name = "nixi-common"
+version = "0.1.0"
+license = "GPLv2.0"
+
+publish = false
+
+# Code shared by the bootloader and the application. Only the features needed
+# by both are enabled here: everything else goes in the crate that uses it,
+# so the bootloader does not grow. Keep the versions equal to the other crates.
+[dependencies]
+embassy-executor = { version = "0.10.0", features = [
+  "platform-cortex-m",
+  "executor-thread",
+  "defmt",
+] }
+embassy-time = { version = "0.5.1", features = ["defmt"] }
+embassy-rp = { version = "0.10.0", features = [
+  "defmt",
+  "time-driver",
+  "critical-section-impl",
+  "rp2040",
+] }
+embassy-net = { version = "0.9.0", features = [
+  "defmt",
+  "dhcpv4",
+  "medium-ethernet",
+  "proto-ipv4",
+  # answer to ping
+  "auto-icmp-echo-reply",
+] }
+embassy-usb-logger = { version = "0.6.0" }
+
+cyw43 = { version = "0.7.0", features = ["defmt"] }
+cyw43-pio = { version = "0.10.0", features = ["defmt"] }
+
+defmt = "1.0.1"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+static_cell = "2.1"
+log = "0.4"
+portable-atomic = { version = "1.5", features = ["critical-section"] }

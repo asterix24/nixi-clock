@@ -1,7 +1,5 @@
 //! Application header: magic (4) | md5 (16) | fw length (4), little-endian.
 
-use md5::{Digest, Md5};
-
 use crate::partition;
 
 pub const HEADER_LEN: usize = 24;
@@ -43,25 +41,4 @@ impl Header {
         out[20..24].copy_from_slice(&self.len.to_le_bytes());
         out
     }
-
-    /// Computes the md5 of the fw in flash and compares it with the header one.
-    pub fn verify_app(&self) -> bool {
-        // SAFETY: len already validated by `parse`; no concurrent write.
-        let app = unsafe { partition::app_bytes(self.len as usize) };
-        md5_of(app) == self.md5
-    }
-}
-
-pub fn md5_of(data: &[u8]) -> [u8; 16] {
-    let mut h = Md5::new();
-    for chunk in data.chunks(1024) {
-        h.update(chunk);
-    }
-    h.finalize().into()
-}
-
-/// Header stored in flash, if valid (magic, length and md5 are correct).
-pub fn read_valid() -> Option<Header> {
-    let h = Header::parse(partition::header_bytes()).ok()?;
-    h.verify_app().then_some(h)
 }

@@ -32,8 +32,8 @@ def ld_region(path: str, region: str) -> tuple:
 
 
 def main() -> int:
-    part = rust_consts("bootloader/src/partition.rs")
-    head = rust_consts("bootloader/src/header.rs")
+    part = rust_consts("common/src/partition.rs")
+    head = rust_consts("common/src/header.rs")
     xip = part["XIP_BASE"]
     boot2 = ld_region("bootloader/memory.x", "BOOT2")
     boot = ld_region("bootloader/memory.x", "FLASH")

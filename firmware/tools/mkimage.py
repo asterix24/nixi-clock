@@ -2,14 +2,14 @@
 """Prepend the bootloader header to a raw application binary.
 
 Header (24 bytes, little-endian): magic (4) | md5 of the fw (16) | fw length (4).
-Keep MAGIC and the layout in sync with bootloader/src/header.rs.
+Keep MAGIC and the layout in sync with common/src/header.rs.
 """
 import hashlib
 import struct
 import sys
 
-MAGIC = 0x4958494E  # "NIXI", same as bootloader/src/header.rs
-APP_MAX_SIZE = 2 * 1024 * 1024 - 512 * 1024 - 4096  # see bootloader/src/partition.rs
+MAGIC = 0x4958494E  # "NIXI", same as common/src/header.rs
+APP_MAX_SIZE = 2 * 1024 * 1024 - 512 * 1024 - 4096  # see common/src/partition.rs
 
 
 def main() -> int:

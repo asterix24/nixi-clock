@@ -3,8 +3,10 @@
 use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::peripherals::FLASH;
 
-use crate::header::{Header, HEADER_LEN, HeaderError, md5_of};
-use crate::partition::*;
+use nixi_common::header::{HEADER_LEN, Header, HeaderError};
+use nixi_common::partition::*;
+
+use crate::verify::md5_of;
 
 pub type BootFlash = Flash<'static, FLASH, Blocking, FLASH_SIZE>;
 

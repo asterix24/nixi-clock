@@ -4,17 +4,13 @@
 
 use core::str::from_utf8;
 
-use cyw43::aligned_bytes;
-use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
-
 use embassy_executor::Spawner;
 use embassy_net::StackResources;
 use embassy_net::tcp::TcpSocket;
-use embassy_rp::clocks::RoscRng;
 use embassy_rp::clocks::clk_sys_freq;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, PIO0, SPI1, USB};
-use embassy_rp::pio::{InterruptHandler, Pio};
+use embassy_rp::pio::InterruptHandler;
 use embassy_rp::spi::{Blocking, Phase, Polarity, Spi};
 use embassy_rp::{bind_interrupts, dma, usb};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
@@ -30,26 +26,13 @@ use defmt::*;
 // defmt Logging
 use defmt_rtt as _;
 
-#[cfg(debug_assertions)]
-use panic_probe as _;
-
-/// In release a panic must not leave the board stuck: the reset goes through
-/// the bootloader, where a new fw can be loaded.
-#[cfg(not(debug_assertions))]
-mod panic {
-    // In its own module: the `defmt::*` glob import shadows `panic_handler`.
-    #[panic_handler]
-    fn panic(_: &core::panic::PanicInfo) -> ! {
-        cortex_m::peripheral::SCB::sys_reset()
-    }
-}
-
 use nixi_clock::{
     led_colors::Color,
     leds::LedManager,
     parser::{Command, reply},
-    wifi,
 };
+use nixi_common::net::{self, WifiPeripherals};
+use nixi_common::{logger, wifi};
 
 type NetStack = embassy_net::Stack<'static>;
 type NetControl = cyw43::Control<'static>;
@@ -92,24 +75,6 @@ async fn display_task(mut sipo: Spi<'static, SPI1, Blocking>, mut latch: Output<
 }
 
 #[embassy_executor::task]
-async fn logger_task(usb: embassy_rp::Peri<'static, embassy_rp::peripherals::USB>) {
-    let driver = embassy_rp::usb::Driver::new(usb, Irqs);
-    embassy_usb_logger::run!(1024, log::LevelFilter::Info, driver);
-}
-
-#[embassy_executor::task]
-async fn cyw43_task(
-    runner: cyw43::Runner<'static, cyw43::SpiBus<Output<'static>, PioSpi<'static, PIO0, 0>>>,
-) -> ! {
-    runner.run().await
-}
-
-#[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'static>>) -> ! {
-    runner.run().await
-}
-
-#[embassy_executor::task]
 async fn clock_task() -> ! {
     let mut data: u16 = 0;
     loop {
@@ -123,17 +88,13 @@ async fn clock_task() -> ! {
 }
 
 #[embassy_executor::task]
-async fn connection_task(stack: &'static NetStack, mut control: NetControl) -> ! {
+async fn connection_task(stack: NetStack, mut control: NetControl) -> ! {
     loop {
         if !stack.is_link_up() {
-            while !wifi::join_any(&mut control).await {
+            // Join and DHCP, trying every credential in turn.
+            while !wifi::connect_any(&mut control, stack).await {
                 Timer::after_secs(2).await;
             }
-            info!("waiting for link...");
-            stack.wait_link_up().await;
-
-            info!("waiting for DHCP...");
-            stack.wait_config_up().await;
 
             // And now we can use it!
             info!("Stack is up!");
@@ -147,13 +108,13 @@ async fn connection_task(stack: &'static NetStack, mut control: NetControl) -> !
 }
 
 #[embassy_executor::task]
-async fn shell_task(stack: &'static NetStack) -> ! {
+async fn shell_task(stack: NetStack) -> ! {
     let mut rx_buffer = [0; 4096];
     let mut tx_buffer = [0; 4096];
     let mut tmp_buffer = [0; 4096];
 
     loop {
-        let mut socket = TcpSocket::new(*stack, &mut rx_buffer, &mut tx_buffer);
+        let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
         socket.set_timeout(Some(embassy_time::Duration::from_secs(60)));
         if let Err(e) = socket.accept(20000).await {
             info!("accept error: {:?}", e);
@@ -202,28 +163,9 @@ async fn shell_task(stack: &'static NetStack) -> ! {
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    spawner.spawn(unwrap!(logger_task(p.USB)));
-
-    let mut rng = RoscRng;
-
-    let fw = aligned_bytes!("../../cyw43/43439A0.bin");
-    let clm = aligned_bytes!("../../cyw43/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../../cyw43/nvram_rp2040.bin");
+    spawner.spawn(unwrap!(logger::logger_task(usb::Driver::new(p.USB, Irqs))));
 
     let mut led = Output::new(p.PIN_22, Level::Low);
-    let pwr = Output::new(p.PIN_23, Level::Low);
-    let cs = Output::new(p.PIN_25, Level::High);
-    let mut pio = Pio::new(p.PIO0, Irqs);
-    let spi = PioSpi::new(
-        &mut pio.common,
-        pio.sm0,
-        DEFAULT_CLOCK_DIVIDER,
-        pio.irq0,
-        cs,
-        p.PIN_24,
-        p.PIN_29,
-        dma::Channel::new(p.DMA_CH0, Irqs),
-    );
 
     // Sipo and Piso constants
     //sipoEnable machine.Pin = machine.GPIO15
@@ -263,38 +205,30 @@ async fn main(spawner: Spawner) {
     let mut hv_enable = Output::new(p.PIN_6, Level::Low);
     hv_enable.set_low();
 
-    static STATE: StaticCell<cyw43::State> = StaticCell::new();
-    let state = STATE.init(cyw43::State::new());
-    let (net_device, mut control, runner) = cyw43::new(state, pwr, spi, fw, nvram).await;
-
-    spawner.spawn(unwrap!(cyw43_task(runner)));
-
-    control.init(clm).await;
-    control
-        .set_power_management(cyw43::PowerManagementMode::PowerSave)
-        .await;
-
-    let config = embassy_net::Config::dhcpv4(Default::default());
-
-    // Init network stack
     static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
-    static STACK: StaticCell<NetStack> = StaticCell::new();
-    let (stack, runner) = embassy_net::new(
-        net_device,
-        config,
+    let (stack, control) = net::start(
+        spawner,
+        WifiPeripherals {
+            pwr: p.PIN_23,
+            cs: p.PIN_25,
+            dio: p.PIN_24,
+            clk: p.PIN_29,
+            pio: p.PIO0,
+            dma: p.DMA_CH0,
+        },
+        Irqs,
         RESOURCES.init(StackResources::new()),
-        rng.next_u64(),
-    );
+        cyw43::PowerManagementMode::PowerSave,
+    )
+    .await;
 
-    let stack = STACK.init(stack);
-
-    spawner.spawn(unwrap!(net_task(runner)));
     spawner.spawn(unwrap!(connection_task(stack, control)));
     spawner.spawn(unwrap!(shell_task(stack)));
     spawner.spawn(unwrap!(display_task(sipo, sipo_load)));
     //spawner.spawn(unwrap!(clock_task()));
 
-    info!("clk {}", clk_sys_freq());
+    info!("Starign app..");
+    info!("{}", HELLO_MSG);
 
     let in_chan = PROTO_PARSE.dyn_receiver();
     let out_chan = PROTO_RET.dyn_sender();

@@ -3,7 +3,7 @@
 use cortex_m::peripheral::{NVIC, SCB};
 use embassy_rp::pac;
 
-use crate::partition;
+use nixi_common::partition;
 
 /// GPIO driving WL_ON, the power enable of the CYW43.
 const WL_ON_PIN: usize = 23;
