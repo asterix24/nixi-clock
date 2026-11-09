@@ -8,7 +8,7 @@ import hashlib
 import struct
 import sys
 
-MAGIC = 0x4958494E  # provisional, same as bootloader/src/header.rs
+MAGIC = 0x4958494E  # "NIXI", same as bootloader/src/header.rs
 APP_MAX_SIZE = 2 * 1024 * 1024 - 512 * 1024 - 4096  # see bootloader/src/partition.rs
 
 
