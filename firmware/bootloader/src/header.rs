@@ -5,7 +5,7 @@ use md5::{Digest, Md5};
 use crate::partition;
 
 pub const HEADER_LEN: usize = 24;
-/// Provisional value ("NIXI"): to be defined.
+/// "NIXI", little-endian.
 pub const MAGIC: u32 = 0x4958_494E;
 
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]

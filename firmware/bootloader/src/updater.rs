@@ -35,6 +35,7 @@ impl Updater {
     /// Start of a transfer: any previous state is discarded.
     pub fn reset(&mut self) {
         self.header = None;
+        self.page = [0xFF; PAGE_SIZE];
         self.page_fill = 0;
         self.written = 0;
         self.received = 0;

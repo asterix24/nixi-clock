@@ -43,6 +43,13 @@ fn error(buf: &mut [u8], code: u16, msg: &str) -> usize {
     5 + m.len()
 }
 
+/// `true` if the WRQ payload (`filename\0mode\0...`) asks for octet mode.
+fn is_octet(req: &[u8]) -> bool {
+    let mut fields = req.split(|b| *b == 0);
+    let _filename = fields.next();
+    fields.next().is_some_and(|m| m.eq_ignore_ascii_case(b"octet"))
+}
+
 /// A transfer in progress.
 struct Session {
     peer: IpEndpoint,
@@ -69,7 +76,7 @@ pub async fn tftp_task(stack: Stack<'static>, mut updater: Updater) -> ! {
             match select(sock.recv_from(&mut pkt), Timer::after(TRANSFER_TIMEOUT)).await {
                 Either::First(r) => r,
                 Either::Second(_) => {
-                    warn!("tftp: timeout, tranfer cancel");
+                    warn!("tftp: timeout, transfer cancelled");
                     session = None;
                     EVENTS.send(Event::Finished(false)).await;
                     continue;
@@ -87,6 +94,17 @@ pub async fn tftp_task(stack: Stack<'static>, mut updater: Updater) -> ! {
 
         match op {
             OP_WRQ => {
+                // A transfer can be restarted only by the client that owns it.
+                if session.as_ref().is_some_and(|s| s.peer != peer) {
+                    let l = error(&mut out, 0, "busy");
+                    let _ = sock.send_to(&out[..l], peer).await;
+                    continue;
+                }
+                if !is_octet(&pkt[2..n]) {
+                    let l = error(&mut out, 0, "octet mode only");
+                    let _ = sock.send_to(&out[..l], peer).await;
+                    continue;
+                }
                 info!("tftp: WRQ");
                 updater.reset();
                 session = Some(Session {
